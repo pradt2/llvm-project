@@ -85,6 +85,11 @@ DLWRAP(cuStreamWaitEvent, 3)
 DLWRAP(cuEventSynchronize, 1)
 DLWRAP(cuEventDestroy, 1)
 
+DLWRAP(cudaHostRegister, 3)
+DLWRAP(cudaHostGetDevicePointer, 3)
+DLWRAP(cudaPointerGetAttributes, 2)
+DLWRAP(cudaHostUnregister, 1)
+
 DLWRAP_FINALIZE()
 
 DLWRAP(cuMemUnmap, 2)
@@ -99,6 +104,10 @@ DLWRAP(cuMemGetAllocationGranularity, 3)
 
 #ifndef DYNAMIC_CUDA_PATH
 #define DYNAMIC_CUDA_PATH "libcuda.so"
+#endif
+
+#ifndef DYNAMIC_CUDART_PATH
+#define DYNAMIC_CUDART_PATH "libcudart.so"
 #endif
 
 #ifndef TARGET_NAME
@@ -128,10 +137,18 @@ static bool checkForCUDA() {
 
   const char *CudaLib = DYNAMIC_CUDA_PATH;
   std::string ErrMsg;
-  auto DynlibHandle = std::make_unique<llvm::sys::DynamicLibrary>(
+  auto LibCudaHandle = std::make_unique<llvm::sys::DynamicLibrary>(
       llvm::sys::DynamicLibrary::getPermanentLibrary(CudaLib, &ErrMsg));
-  if (!DynlibHandle->isValid()) {
+  if (!LibCudaHandle->isValid()) {
     DP("Unable to load library '%s': %s!\n", CudaLib, ErrMsg.c_str());
+    return false;
+  }
+
+  const char *CudartLib = DYNAMIC_CUDART_PATH;
+  auto LibCudartHandle = std::make_unique<llvm::sys::DynamicLibrary>(
+      llvm::sys::DynamicLibrary::getPermanentLibrary(CudartLib, &ErrMsg));
+  if (!LibCudartHandle->isValid()) {
+    DP("Unable to load library '%s': %s!\n", CudartLib, ErrMsg.c_str());
     return false;
   }
 
@@ -141,7 +158,9 @@ static bool checkForCUDA() {
     auto It = TryFirst.find(Sym);
     if (It != TryFirst.end()) {
       const char *First = It->second;
-      void *P = DynlibHandle->getAddressOfSymbol(First);
+      void *P = LibCudaHandle->getAddressOfSymbol(First);
+	  if (!P) P = LibCudartHandle->getAddressOfSymbol(First);
+
       if (P) {
         DP("Implementing %s with dlsym(%s) -> %p\n", Sym, First, P);
         *dlwrap::pointer(I) = P;
@@ -149,9 +168,11 @@ static bool checkForCUDA() {
       }
     }
 
-    void *P = DynlibHandle->getAddressOfSymbol(Sym);
+    void *P = LibCudaHandle->getAddressOfSymbol(Sym);
+	if (!P) P = LibCudartHandle->getAddressOfSymbol(Sym);
+
     if (P == nullptr) {
-      DP("Unable to find '%s' in '%s'!\n", Sym, CudaLib);
+      DP("Unable to find '%s' in '%s' or '%s'!\n", Sym, CudaLib, CudartLib);
       return false;
     }
     DP("Implementing %s with dlsym(%s) -> %p\n", Sym, Sym, P);

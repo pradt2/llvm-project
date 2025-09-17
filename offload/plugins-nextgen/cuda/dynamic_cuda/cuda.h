@@ -101,6 +101,21 @@ typedef struct CUmemAllocationProp_st {
 } CUmemAllocationProp_v1;
 typedef CUmemAllocationProp_v1 CUmemAllocationProp;
 
+typedef enum CUmemoryType_enum {
+  UNREGISTERED = 0x0,
+  HOST = 0x1,
+  DEVICE = 0x2,
+  MANAGED = 0x3
+} CUmemoryType;
+
+typedef struct CUpointerAttributes_st {
+  CUmemoryType type;
+  int device;
+  void *devicePointer;
+  void *hostPointer;
+  long reserved[8];
+} CUpointerAttributes;
+
 typedef enum cudaError_enum {
   CUDA_SUCCESS = 0,
   CUDA_ERROR_INVALID_VALUE = 1,
@@ -110,6 +125,7 @@ typedef enum cudaError_enum {
   CUDA_ERROR_NOT_READY = 600,
   CUDA_ERROR_TOO_MANY_PEERS = 711,
 } CUresult;
+
 
 typedef enum CUstream_flags_enum {
   CU_STREAM_DEFAULT = 0x0,
@@ -284,6 +300,11 @@ typedef enum CUevent_flags_enum {
   CU_EVENT_INTERPROCESS = 0x4
 } CUevent_flags;
 
+typedef enum CUhostRegister_flags_enum {
+  CU_HOST_REGISTER_PORTABLE = 0x1,
+  CU_HOST_REGISTER_MAPPED = 0x2
+} CUhostRegister_flags;
+
 static inline void *CU_LAUNCH_PARAM_END = (void *)0x00;
 static inline void *CU_LAUNCH_PARAM_BUFFER_POINTER = (void *)0x01;
 static inline void *CU_LAUNCH_PARAM_BUFFER_SIZE = (void *)0x02;
@@ -370,5 +391,10 @@ CUresult cuMemSetAccess(CUdeviceptr ptr, size_t size,
 CUresult cuMemGetAllocationGranularity(size_t *granularity,
                                        const CUmemAllocationProp *prop,
                                        CUmemAllocationGranularity_flags option);
+
+CUresult cudaHostRegister(void *ptr, size_t size, unsigned int flags);
+CUresult cudaHostGetDevicePointer(void **pDevice, void *pHost, unsigned int flags);
+CUresult cudaPointerGetAttributes(CUpointerAttributes *attributes, void* ptr);
+CUresult cudaHostUnregister(void *ptr);
 
 #endif

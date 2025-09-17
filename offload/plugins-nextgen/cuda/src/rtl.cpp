@@ -796,17 +796,36 @@ struct CUDADeviceTy : public GenericDeviceTy {
   }
 
   Expected<void *> dataLockImpl(void *HstPtr, int64_t Size) override {
-    // TODO: Register the buffer as CUDA host memory.
-    return HstPtr;
+    CUresult Res = cudaHostRegister(HstPtr, Size, CUhostRegister_flags::CU_HOST_REGISTER_MAPPED);
+    if (auto Err = Plugin::check(Res, "error in cudaHostRegister: %s"))
+      return Err;
+
+    void *DevPtr;
+    Res = cudaHostGetDevicePointer(&DevPtr, HstPtr, 0);
+    if (auto Err = Plugin::check(Res, "error in cudaHostGetDevicePointer: %s"))
+      return Err;
+
+    return DevPtr;
   }
 
-  Error dataUnlockImpl(void *HstPtr) override { return Plugin::success(); }
+  Error dataUnlockImpl(void *HstPtr) override {
+    CUresult Res = cudaHostUnregister(HstPtr);
+    if (auto Err = Plugin::check(Res, "error in cudaHostUnregister: %s"))
+      return Err;
+
+    return Plugin::success();
+  }
 
   Expected<bool> isPinnedPtrImpl(void *HstPtr, void *&BaseHstPtr,
                                  void *&BaseDevAccessiblePtr,
                                  size_t &BaseSize) const override {
-    // TODO: Implement pinning feature for CUDA.
-    return false;
+    CUpointerAttributes Attrs;
+    CUresult Res = cudaPointerGetAttributes(&Attrs, HstPtr);
+
+    if (auto Err = Plugin::check(Res, "error in cudaPointerGetAttributes: %s"))
+      return Err;
+
+    return Attrs.type & CUmemoryType::HOST;
   }
 
   /// Submit data to the device (host to device transfer).
