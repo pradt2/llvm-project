@@ -369,6 +369,39 @@ static Attr *handleSoaConversionTarget(Sema &S, Stmt *St, const ParsedAttr &A,
   return ::new (S.Context) SoaConversionTargetAttr(S.Context, A, expr);
 }
 
+static Attr *handleSoaConversionHandler(Sema &S, Stmt *St, const ParsedAttr &A,
+                                        SourceRange Range) {
+  if (A.getNumArgs() != 1) return nullptr;
+
+  auto *arg = A.getArgAsIdent(0);
+  auto handlerName = arg->Ident->getName();
+
+    if (handlerName == "host") {
+        auto type = SoaConversionHandlerAttr::SoaConversionHandlerType::Host;
+        return ::new (S.Context) SoaConversionHandlerAttr(S.Context, A, type);
+    }
+    if (handlerName == "device") {
+        auto type = SoaConversionHandlerAttr::SoaConversionHandlerType::Device;
+        return ::new (S.Context) SoaConversionHandlerAttr(S.Context, A, type);
+    }
+    llvm::errs() << __FILE__ << ":" << __LINE__ << "Unknown conversion handler";
+    exit(1);
+}
+
+static Attr *handleSoaConversionTruncateMantissa(Sema &S, Stmt *St, const ParsedAttr &A,
+                                                SourceRange Range) {
+    auto argsSize = A.getNumArgs();
+
+    if (argsSize != 1) {
+        llvm::errs() << __FILE__ << ":" << __LINE__ << "Attribute should have 1 arg";
+        exit(1);
+    }
+
+    Expr::EvalResult Result;
+    A.getArgAsExpr(0)->EvaluateAsInt(Result, S.getASTContext());
+    return ::new (S.Context) SoaConversionTruncateMantissaAttr(S.Context, A, Result.Val.getInt().getSExtValue());
+}
+
 static Attr *handleSoaConversionHoist(Sema &S, Stmt *St, const ParsedAttr &A,
                                          SourceRange Range) {
   auto argsSize = A.getNumArgs();
@@ -770,6 +803,10 @@ static Attr *ProcessStmtAttribute(Sema &S, Stmt *St, const ParsedAttr &A,
     return handleSoaConversion(S, St, A, Range);
   case ParsedAttr::AT_SoaConversionTarget:
     return handleSoaConversionTarget(S, St, A, Range);
+  case ParsedAttr::AT_SoaConversionHandler:
+    return handleSoaConversionHandler(S, St, A, Range);
+  case ParsedAttr::AT_SoaConversionTruncateMantissa:
+    return handleSoaConversionTruncateMantissa(S, St, A, Range);
   case ParsedAttr::AT_SoaConversionHoist:
     return handleSoaConversionHoist(S, St, A, Range);
   case ParsedAttr::AT_SoaConversionOffloadCompute:

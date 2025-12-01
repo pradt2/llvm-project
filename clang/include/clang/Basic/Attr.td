@@ -1037,9 +1037,26 @@ def SoaConversionAllocationStrategy : StmtAttr {
     let Documentation = [Undocumented];
 }
 
+def SoaConversionHandler : StmtAttr {
+    let Spellings = [Clang<"soa_conversion_handler">];
+    let Args = [EnumArgument<"SoaConversionHandler", "SoaConversionHandlerType", /*is_string=*/true,
+                ["host", "device"], ["Host", "Device"]>];
+    let Subjects = SubjectList<[ForStmt, CXXForRangeStmt],
+                                ErrorDiag, "'for' statements">;
+    let Documentation = [Undocumented];
+}
+
 def SoaConversionHoist : StmtAttr {
     let Spellings = [Clang<"soa_conversion_hoist">];
     let Args = [DefaultIntArgument<"Levels", 1>];
+    let Subjects = SubjectList<[ForStmt, CXXForRangeStmt],
+                                ErrorDiag, "'for' statements">;
+    let Documentation = [Undocumented];
+}
+
+def SoaConversionTruncateMantissa : StmtAttr {
+    let Spellings = [Clang<"soa_conversion_truncate_mantissa">];
+    let Args = [DefaultIntArgument<"N", 1>];
     let Subjects = SubjectList<[ForStmt, CXXForRangeStmt],
                                 ErrorDiag, "'for' statements">;
     let Documentation = [Undocumented];

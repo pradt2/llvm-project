@@ -5,6 +5,178 @@
 
 using namespace clang;
 
+static const char *SOA_TEMPLATES = "#include <algorithm>\n"
+                        "using i32 = int;\n"
+                        "using u32 = unsigned int;\n"
+                        "using i64 = long;\n"
+                        "using u64 = unsigned long;\n"
+                        "#define STRCAT_INNER(a, b) a##b\n"
+                        "#define STRCAT(a, b) STRCAT_INNER(a, b)\n"
+                        "template<typename T, int BITS, int ALIGNMENT, bool LSB> requires (BITS <= 64 && ALIGNMENT <= 8)\n"
+                        "class alignas(ALIGNMENT) CompressedVal {\n"
+                        "    __attribute__((packed)) u64 data: BITS;\n"
+                        "\n"
+                        "protected:\n"
+                        "    constexpr inline T __get() const {\n"
+                        "        union {\n"
+                        "            u64 num;\n"
+                        "            T orig;\n"
+                        "        };\n"
+                        "\n"
+                        "        num = this->data;\n"
+                        "        if constexpr (!LSB) num <<= sizeof(T) * 8 - BITS;\n"
+                        "\n"
+                        "        return orig;\n"
+                        "    }\n"
+                        "\n"
+                        "    constexpr inline void __set(T val) {\n"
+                        "        union {\n"
+                        "            u64 num;\n"
+                        "            T orig;\n"
+                        "        };\n"
+                        "\n"
+                        "        orig = val;\n"
+                        "\n"
+                        "        if constexpr (LSB) this->data = num;\n"
+                        "        else this->data = num >> (sizeof(T) * 8 - BITS);\n"
+                        "    }\n"
+                        "\n"
+                        "public:\n"
+                        "    constexpr inline CompressedVal() = default;\n"
+                        "\n"
+                        "    constexpr inline CompressedVal(const CompressedVal &copy) = default;\n"
+                        "\n"
+                        "    constexpr inline CompressedVal(const T &value) {\n"
+                        "        this->__set(value);\n"
+                        "    }\n"
+                        "\n"
+                        "    constexpr inline CompressedVal &operator=(const CompressedVal &other) = default;\n"
+                        "\n"
+                        "    constexpr inline operator T() const {\n"
+                        "        return (T) this->__get();\n"
+                        "    }\n"
+                        "};\n"
+                        "\n"
+                        "template<typename T, u32 BITS>\n"
+                        "using Native = std::conditional_t<std::is_floating_point_v<T>, std::conditional_t<BITS <= 32, float, double>, T>;\n"
+                        "\n"
+                        "template<typename Me, typename T>\n"
+                        "concept NotMe = !std::is_same_v<Me, T>;\n"
+                        "\n"
+                        "template<typename T>\n"
+                        "concept Compressed = std::is_same_v<typename T::CompressedTag, void>;\n"
+                        "\n"
+                        "template<typename Me, typename T>\n"
+                        "concept OtherCompressed = NotMe<Me, T> && Compressed<T>;\n"
+                        "\n"
+                        "template<typename _T, u32 BITS = sizeof(_T) * 8, u32 ALIGNMENT = std::max(1U, std::bit_ceil(BITS) / 8)> requires std::integral<_T> || std::floating_point<_T>\n"
+                        "class alignas(ALIGNMENT) CompressedNum : public CompressedVal<Native<_T, BITS>, BITS, ALIGNMENT, std::is_integral_v<_T>> {\n"
+                        "    using Base = CompressedVal<Native<_T, BITS>, BITS, ALIGNMENT, std::is_integral_v<_T>>;\n"
+                        "    using T = Native<_T, BITS>;\n"
+                        "\n"
+                        "public:\n"
+                        "    using CompressedTag = void;\n"
+                        "    using Base::Base;\n"
+                        "\n"
+                        "    template<typename X>\n"
+                        "    requires std::integral<X> || std::floating_point<X> || OtherCompressed<CompressedNum, X>\n"
+                        "    constexpr inline CompressedNum &operator=(const X &value) {\n"
+                        "        this->__set((T) value);\n"
+                        "        return *this;\n"
+                        "    }\n"
+                        "\n"
+                        "#define UNARY_PREFIX_OP(op)                         \\\n"
+                        "    constexpr inline CompressedNum &operator op() { \\\n"
+                        "        auto f = this->__get();                     \\\n"
+                        "        f op;                                       \\\n"
+                        "        this->__set(f);                             \\\n"
+                        "        return *this;                               \\\n"
+                        "    }                                               \\\n"
+                        "\n"
+                        "    UNARY_PREFIX_OP(++)\n"
+                        "    UNARY_PREFIX_OP(--)\n"
+                        "\n"
+                        "#undef UNARY_PREFIX_OP\n"
+                        "\n"
+                        "#define UNARY_POSTFIX_OP(op)                          \\\n"
+                        "    constexpr inline CompressedNum operator op(i32) { \\\n"
+                        "        auto oldThis = CompressedNum(*this);          \\\n"
+                        "        this->operator op();                          \\\n"
+                        "        return oldThis;                               \\\n"
+                        "    }                                                 \\\n"
+                        "\n"
+                        "    UNARY_POSTFIX_OP(++)\n"
+                        "    UNARY_POSTFIX_OP(--)\n"
+                        "\n"
+                        "#undef UNARY_POSTFIX_OP\n"
+                        "\n"
+                        "#define ARITHMETIC_OP(op)                                                                                           \\\n"
+                        "    template<typename X> requires std::integral<X> || std::floating_point<X> || OtherCompressed<CompressedNum, X>   \\\n"
+                        "    constexpr inline CompressedNum &operator STRCAT(op, =) (const X &scalar) {                                      \\\n"
+                        "        this->__set(this->__get() op scalar);                                                                       \\\n"
+                        "        return *this;                                                                                               \\\n"
+                        "    }                                                                                                               \\\n"
+                        "                                                                                                                    \\\n"
+                        "    template<typename X> requires std::integral<X> || std::floating_point<X> || OtherCompressed<CompressedNum, X>   \\\n"
+                        "    constexpr inline X operator op (const X &scalar) const {                                                        \\\n"
+                        "        return (X) *this op scalar;                                                                                 \\\n"
+                        "    }                                                                                                               \\\n"
+                        "                                                                                                                    \\\n"
+                        "    template<typename X> requires std::integral<X> || std::floating_point<X>                                        \\\n"
+                        "    constexpr inline friend X& operator STRCAT(op, =) (X &scalar, const CompressedNum &cf) {                        \\\n"
+                        "        scalar STRCAT(op, =) cf.__get();                                                                            \\\n"
+                        "        return scalar;                                                                                              \\\n"
+                        "    }                                                                                                               \\\n"
+                        "                                                                                                                    \\\n"
+                        "    template<typename X> requires std::integral<X> || std::floating_point<X>                                        \\\n"
+                        "    constexpr inline friend X operator op (const X &scalar, const CompressedNum &cf) {                              \\\n"
+                        "        return scalar op cf.__get();                                                                                \\\n"
+                        "    }                                                                                                               \\\n"
+                        "\n"
+                        "    ARITHMETIC_OP(+)\n"
+                        "    ARITHMETIC_OP(-)\n"
+                        "    ARITHMETIC_OP(*)\n"
+                        "    ARITHMETIC_OP(/)\n"
+                        "\n"
+                        "#undef ARITHMETIC_OP\n"
+                        "\n"
+                        "#define SELF_ARITHMETIC_OP(op)                                                              \\\n"
+                        "    constexpr inline CompressedNum &operator STRCAT(op, =) (const CompressedNum &scalar) {  \\\n"
+                        "        this->__set(this->__get() op scalar.__get());                                       \\\n"
+                        "        return *this;                                                                       \\\n"
+                        "    }                                                                                       \\\n"
+                        "\n"
+                        "    SELF_ARITHMETIC_OP(+)\n"
+                        "    SELF_ARITHMETIC_OP(-)\n"
+                        "    SELF_ARITHMETIC_OP(*)\n"
+                        "    SELF_ARITHMETIC_OP(/)\n"
+                        "\n"
+                        "#undef SELF_ARITHMETIC_OP\n"
+                        "\n"
+                        "};\n"
+                        "#undef STRCAT_INNER\n"
+                        "#undef STRCAT\n"
+                        "namespace std {\n"
+                        "    template<typename _Tp1, typename _Tp2>\n"
+                        "    _GLIBCXX_NODISCARD _GLIBCXX14_CONSTEXPR\n"
+                        "    inline const _Tp2\n"
+                        "    min(const _Tp1 __a, const _Tp2 __b) {\n"
+                        "        if (__b < __a)\n"
+                        "            return __b;\n"
+                        "        return __a;\n"
+                        "    }\n"
+                        "\n"
+                        "    template<typename _Tp1, typename _Tp2>\n"
+                        "    _GLIBCXX_NODISCARD _GLIBCXX14_CONSTEXPR\n"
+                        "    inline const _Tp2\n"
+                        "    max(const _Tp1 __a, const _Tp2 __b) {\n"
+                        "        if (__a < __b)\n"
+                        "            return __b;\n"
+                        "        return __a;\n"
+                        "    }\n"
+                        "}\n"
+                        "\n";
+
 static Rewriter CreateRewriter(const Rewriter *oldR) {
   return Rewriter(oldR->getSourceMgr(), oldR->getLangOpts());
 }
@@ -75,7 +247,30 @@ static bool IsConversionCandidate(ASTContext &C, Stmt *S) {
          || GetAttr<SoaConversionTargetAttr>(C, S)
          || GetAttr<SoaConversionHoistAttr>(C, S)
          || GetAttr<SoaConversionOffloadComputeAttr>(C, S)
-         || GetAttr<SoaConversionSimdAttr>(C, S);
+         || GetAttr<SoaConversionSimdAttr>(C, S)
+         || GetAttr<SoaConversionHandlerAttr>(C, S)
+         || GetAttr<SoaConversionTruncateMantissaAttr>(C, S);
+}
+
+static bool HasTruncateMantissaAttr(ASTContext &C, Stmt *S) {
+    return GetAttr<SoaConversionTruncateMantissaAttr>(C, S) != nullptr;
+}
+
+static bool HasAnyTruncateMantissaAttr(ASTContext &C) {
+    struct Finder : RecursiveASTVisitor<Finder> {
+        ASTContext &C;
+        bool hasFound = false;
+
+        bool VisitStmt(Stmt *S) {
+            if (!HasTruncateMantissaAttr(C, S)) return true;
+            this->hasFound = true;
+            return false;
+        }
+    } finder {.C = C};
+
+    TranslationUnitDecl *D = C.getTranslationUnitDecl();
+    finder.TraverseDecl(D);
+    return finder.hasFound;
 }
 
 static bool IsTransformationCandidate(ASTContext &C, Decl *D) {
@@ -253,12 +448,25 @@ static void InlineTemplateParams(ASTContext &C, Stmt* S, Rewriter *R) {
   }
 }
 
-static std::string TypeToString(QualType type) {
+static std::string TypeToString(QualType type, ASTContext &C, Stmt *S = nullptr) {
   type = type.getCanonicalType();
   if (type->isBooleanType()) return "bool";
-  auto s = type.getAsString();
-  s = Replace_Bool(s);
-  return s;
+  if (type->isRealFloatingType() && HasTruncateMantissaAttr(C, S)) {
+    auto N = GetAttr<SoaConversionTruncateMantissaAttr>(C, S)->getN();
+    auto s = "CompressedNum<" + type.getAsString() + ", " + std::to_string(N) + ">";
+    return s;
+  } else {
+    auto s = type.getAsString();
+    s = Replace_Bool(s);
+    return s;
+  }
+}
+
+static int GetTypeSize(QualType Type, ASTContext &C, Stmt *S = nullptr) {
+    if (!HasTruncateMantissaAttr(C, S)) return C.getTypeSize(Type);
+    auto N = GetAttr<SoaConversionTruncateMantissaAttr>(C, S)->getN();
+    auto size = llvm::bit_ceil((unsigned int) N);
+    return size;
 }
 
 struct UsageStats {
@@ -274,25 +482,25 @@ struct UsageStats {
   std::set<CXXMethodDecl*> methods;
   std::map<FunctionDecl *, std::set<int>> leakyFunctions;
 
-  int getSoaBufOffset(ASTContext &C, FieldDecl *D) {
+  int getSoaBufOffset(ASTContext &C, FieldDecl *D, Stmt *S) {
     auto offsetBytes = 0;
     for (auto *F : D->getParent()->fields()) {
       if (!fields.count(F)) continue;
       if (D == F) return offsetBytes;
-      offsetBytes += C.getTypeSize(F->getType()) / 8;
+      offsetBytes += GetTypeSize(F->getType(), C, S) / 8;
     }
     llvm::errs() << "SOA: field not found!";
     exit(1);
   }
 
-  int getSoaBufOffsetOffload(ASTContext &C, FieldDecl *D) {
+  int getSoaBufOffsetOffload(ASTContext &C, FieldDecl *D, Stmt *S) {
     auto offsetBytes = 0;
     for (auto *F : D->getParent()->fields()) {
       if (!fields.count(F)) continue;
       auto usage = fields[F];
       if (usage != UsageKind::Read) continue;
       if (D == F) return offsetBytes;
-      offsetBytes += C.getTypeSize(F->getType()) / 8;
+      offsetBytes += GetTypeSize(F->getType(), C, S) / 8;
     }
 
     for (auto *F : D->getParent()->fields()) {
@@ -300,7 +508,7 @@ struct UsageStats {
       auto usage = fields[F];
       if (usage != (UsageKind::Read | UsageKind::Write)) continue;
       if (D == F) return offsetBytes;
-      offsetBytes += C.getTypeSize(F->getType()) / 8;
+      offsetBytes += GetTypeSize(F->getType(), C, S) / 8;
     }
 
     for (auto *F : D->getParent()->fields()) {
@@ -308,7 +516,7 @@ struct UsageStats {
       auto usage = fields[F];
       if (usage != UsageKind::Write) continue;
       if (D == F) return offsetBytes;
-      offsetBytes += C.getTypeSize(F->getType()) / 8;
+      offsetBytes += GetTypeSize(F->getType(), C, S) / 8;
     }
 
     llvm::errs() << "SOA: cannot determine field soa buf offset\n";
@@ -375,7 +583,7 @@ void FindLeakFunctions(VarDecl *D, Stmt *S, std::map<FunctionDecl *, std::set<in
         auto *param = callee->getParamDecl(i);
         auto paramType = StripIndirections(param->getType());
         auto targetType = StripIndirections(D->getType());
-        if (TypeToString(paramType) == TypeToString(targetType)) argCandidates.push_back(i);
+        if (TypeToString(paramType, D->getASTContext()) == TypeToString(targetType, D->getASTContext())) argCandidates.push_back(i);
       }
 
       if (argCandidates.empty()) return;
@@ -550,9 +758,9 @@ struct SoaHandler : public RecursiveASTVisitor<SoaHandler> {
       } else if (llvm::isa<CXXMethodDecl>(decl)) {
         auto *method = llvm::cast<CXXMethodDecl>(decl);
         if (!method->isStatic()) continue;
-        view += "static " + TypeToString(method->getReturnType()) + " " + method->getNameAsString() + "(";
+        view += "static " + TypeToString(method->getReturnType(), C) + " " + method->getNameAsString() + "(";
         for (auto *arg : method->parameters()) {
-          view += TypeToString(arg->getType()) + " " + arg->getNameAsString() + ", ";
+          view += TypeToString(arg->getType(), C) + " " + arg->getNameAsString() + ", ";
         }
         if (method->param_size() != 0) {
           view.pop_back();
@@ -576,19 +784,19 @@ struct SoaHandler : public RecursiveASTVisitor<SoaHandler> {
       if (!Stats.fields.count(F)) continue;
       auto name = F->getNameAsString();
       if (!F->getType()->isArrayType()) {
-        auto type = TypeToString(F->getType());
+        auto type = TypeToString(F->getType(), C, S);
         view += type + " & __restrict__ " + name + ";\n";
       } else {
         auto *arrType = llvm::cast<ConstantArrayType>(F->getType()->getAsArrayTypeUnsafe());
-        view += TypeToString(arrType->getElementType()) + " *" + F->getNameAsString() + ";\n";
+        view += TypeToString(arrType->getElementType(), C, S) + " *" + F->getNameAsString() + ";\n";
       }
     }
 
     for (auto *method : Stats.methods) {
       if (method->isStatic()) continue;
-      view += TypeToString(method->getReturnType()) + " " + method->getNameAsString() + "(";
+      view += TypeToString(method->getReturnType(), C) + " " + method->getNameAsString() + "(";
       for (auto *arg : method->parameters()) {
-        view += TypeToString(arg->getType()) + " " + arg->getNameAsString() + ", ";
+        view += TypeToString(arg->getType(), C) + " " + arg->getNameAsString() + ", ";
       }
       if (method->param_size() != 0) {
         view.pop_back();
@@ -624,11 +832,11 @@ struct SoaHandler : public RecursiveASTVisitor<SoaHandler> {
       if (!Stats.fields.count(F)) continue;
       auto name = F->getNameAsString();
       if (!F->getType()->isArrayType()) {
-        auto type = TypeToString(F->getType());
+        auto type = TypeToString(F->getType(), C, S);
         soaHelperDecl += type + " * __restrict__ " + name + ";\n";
       } else {
         auto *arrType = llvm::cast<ConstantArrayType>(F->getType()->getAsArrayTypeUnsafe());
-        soaHelperDecl += TypeToString(arrType->getElementType()) + " * __restrict__ " + name + ";\n";
+        soaHelperDecl += TypeToString(arrType->getElementType(), C, S) + " * __restrict__ " + name + ";\n";
       }
     }
     std::string viewName = getReferenceViewDeclName(Stats, S);
@@ -664,13 +872,13 @@ struct SoaHandler : public RecursiveASTVisitor<SoaHandler> {
       if (!Stats.fields.count(F)) continue;
       auto name = F->getNameAsString();
       if (!F->getType()->isArrayType()) {
-        auto typeStr = TypeToString(F->getType());
-        soaHelperDecl += "((" + typeStr + "*) (__soa_buf_dev + " + std::to_string(Stats.getSoaBufOffsetOffload(C, F)) + " * size))[i],\n";
+        auto typeStr = TypeToString(F->getType(), C, S);
+        soaHelperDecl += "((" + typeStr + "*) (__soa_buf_dev + " + std::to_string(Stats.getSoaBufOffsetOffload(C, F, S)) + " * size))[i],\n";
       } else {
         auto *arrType = llvm::cast<ConstantArrayType>(F->getType()->getAsArrayTypeUnsafe());
-        auto typeStr = TypeToString(arrType->getElementType());
+        auto typeStr = TypeToString(arrType->getElementType(), C, S);
         auto size = std::to_string(arrType->getSExtSize());
-        soaHelperDecl += "((" + typeStr + "*) (__soa_buf_dev + " + std::to_string(Stats.getSoaBufOffsetOffload(C, F)) + " * size))[i * " + size + "],\n";
+        soaHelperDecl += "((" + typeStr + "*) (__soa_buf_dev + " + std::to_string(Stats.getSoaBufOffsetOffload(C, F, S)) + " * size))[i * " + size + "],\n";
         soaHelperDecl += name + " + i * " + size + ",\n";
       }
     }
@@ -691,7 +899,7 @@ struct SoaHandler : public RecursiveASTVisitor<SoaHandler> {
     unsigned int sizeInBytes = 0;
     for (auto *F : Stats.record->fields()) {
       if (!Stats.fields.count(F)) continue;
-      sizeInBytes += C.getTypeSize(F->getType()) / 8;
+      sizeInBytes += GetTypeSize(F->getType(), C, S) / 8;
     }
 
     std::string soaBuffersDecl;
@@ -699,13 +907,13 @@ struct SoaHandler : public RecursiveASTVisitor<SoaHandler> {
     for (auto *F : Stats.record->fields()) {
       if (!Stats.fields.count(F)) continue;
       auto name = getUniqueName(F->getNameAsString(), S);
-      auto offset = Stats.getSoaBufOffset(C, F);
+      auto offset = Stats.getSoaBufOffset(C, F, S);
       std::string type = "";
       if (!F->getType()->isArrayType()) {
-        type = TypeToString(F->getType());
+        type = TypeToString(F->getType(), C, S);
       } else {
         auto *arrType = llvm::cast<ConstantArrayType>(F->getType()->getAsArrayTypeUnsafe());
-        type = TypeToString(arrType->getElementType());
+        type = TypeToString(arrType->getElementType(), C, S);
       }
       soaBuffersDecl += type + " " + name + "[" + sizeExprStr + "];\n";
     }
@@ -716,7 +924,7 @@ struct SoaHandler : public RecursiveASTVisitor<SoaHandler> {
     unsigned int sizeInBytes = 0;
     for (auto *F : Stats.record->fields()) {
       if (!Stats.fields.count(F)) continue;
-      sizeInBytes += C.getTypeSize(F->getType()) / 8;
+      sizeInBytes += GetTypeSize(F->getType(), C, S) / 8;
     }
 
     std::string soaBuffersDecl = "alignas (64) char " + getUniqueName("__soa_buf", S) + "[";
@@ -725,13 +933,13 @@ struct SoaHandler : public RecursiveASTVisitor<SoaHandler> {
     for (auto *F : Stats.record->fields()) {
       if (!Stats.fields.count(F)) continue;
       auto name = getUniqueName(F->getNameAsString(), S);
-      auto offset = Stats.getSoaBufOffsetOffload(C, F);
+      auto offset = Stats.getSoaBufOffsetOffload(C, F, S);
       std::string type = "";
       if (!F->getType()->isArrayType()) {
-        type = TypeToString(F->getType());
+        type = TypeToString(F->getType(), C, S);
       } else {
         auto *arrType = llvm::cast<ConstantArrayType>(F->getType()->getAsArrayTypeUnsafe());
-        type = TypeToString(arrType->getElementType());
+        type = TypeToString(arrType->getElementType(), C, S);
       }
       soaBuffersDecl += type + " * __restrict__ " + name + " = (" + type + "*) (" + getUniqueName("__soa_buf", S) + " + " + std::to_string(offset) + " * " + sizeExprStr + ");\n";
     }
@@ -781,22 +989,23 @@ struct SoaHandler : public RecursiveASTVisitor<SoaHandler> {
       }
 
       auto name = getUniqueName(F->getNameAsString(), S);
-      auto sizeBytes = D->getASTContext().getTypeSize(F->getType()) / 8;
+      auto sizeBytes = GetTypeSize(F->getType(), D->getASTContext(), S) / 8;
       auto size = std::to_string(sizeBytes);
       auto offsetBytes = Layout.getFieldOffset(idx) / 8;
       auto offset = std::to_string(offsetBytes);
-      auto type = TypeToString(F->getType());
+      auto type = TypeToString(F->getType(), D->getASTContext(), S);
 
-      if (sizeBytes > 8 && sizeBytes % 8 == 0) {
-        // somehow copying more than 8 bytes this way can break vectorisation. go figure.
-        // try to split transfers into multiple 8 byte transfers.
-        int chunks = sizeBytes / 8;
-        for (int chunkId = 0; chunkId < sizeBytes / 8; chunkId++) {
-          soaBuffersInit += "std::memcpy((unsigned long*) &" + name + "[i] + " + std::to_string(chunkId) + ", (unsigned long*) &rawPtr[" + std::to_string(offsetBytes + chunkId * 8) + "], 8);\n";
-        }
-      } else {
-        soaBuffersInit += "std::memcpy(&" + name + "[i], (" + type + "*) &rawPtr[" + offset + "], " + size + ");\n";
-      }
+//      if (sizeBytes > 8 && sizeBytes % 8 == 0) {
+//        // somehow copying more than 8 bytes this way can break vectorisation. go figure.
+//        // try to split transfers into multiple 8 byte transfers.
+//        int chunks = sizeBytes / 8;
+//        for (int chunkId = 0; chunkId < sizeBytes / 8; chunkId++) {
+//          soaBuffersInit += "std::memcpy((unsigned long*) &" + name + "[i] + " + std::to_string(chunkId) + ", (unsigned long*) &rawPtr[" + std::to_string(offsetBytes + chunkId * 8) + "], 8);\n";
+//        }
+//      } else {
+//        soaBuffersInit += "std::memcpy(&" + name + "[i], (" + type + "*) &rawPtr[" + offset + "], " + size + ");\n";
+//      }
+        soaBuffersInit += name + "[i] = ((" + type + "*)&rawPtr[" + offset + "])[0];\n";
     }
 
     soaBuffersInit += "}\n";
@@ -836,22 +1045,23 @@ struct SoaHandler : public RecursiveASTVisitor<SoaHandler> {
       }
 
       auto name = getUniqueName(F->getNameAsString(), S);
-      auto sizeBytes = target->getASTContext().getTypeSize(F->getType()) / 8;
+      auto sizeBytes = GetTypeSize(F->getType(), target->getASTContext(), S) / 8;
       auto size = std::to_string(sizeBytes);
       auto offsetBytes = Layout.getFieldOffset(idx) / 8;
       auto offset = std::to_string(offsetBytes);
-      auto type = TypeToString(F->getType());
+      auto type = TypeToString(F->getType(), target->getASTContext(), S);
 
-      if (sizeBytes > 8 && sizeBytes % 8 == 0) {
-        // somehow copying more than 8 bytes this way can break vectorisation. go figure.
-        // try to split transfers into multiple 8 byte transfers.
-        int chunks = sizeBytes / 8;
-        for (int chunkId = 0; chunkId < sizeBytes / 8; chunkId++) {
-          soaBuffersInit += "std::memcpy((unsigned long*) &" + name + "[" + counterName + "] + " + std::to_string(chunkId) + ", (unsigned long*) &rawPtr[" + std::to_string(offsetBytes + chunkId * 8) + "], 8);\n";
-        }
-      } else {
-        soaBuffersInit += "std::memcpy(&" + name + "[" + counterName + "], (" + type + "*) &rawPtr[" + offset + "], " + size + ");\n";
-      }
+//      if (sizeBytes > 8 && sizeBytes % 8 == 0) {
+//        // somehow copying more than 8 bytes this way can break vectorisation. go figure.
+//        // try to split transfers into multiple 8 byte transfers.
+//        int chunks = sizeBytes / 8;
+//        for (int chunkId = 0; chunkId < sizeBytes / 8; chunkId++) {
+//          soaBuffersInit += "std::memcpy((unsigned long*) &" + name + "[" + counterName + "] + " + std::to_string(chunkId) + ", (unsigned long*) &rawPtr[" + std::to_string(offsetBytes + chunkId * 8) + "], 8);\n";
+//        }
+//      } else {
+//        soaBuffersInit += "std::memcpy(&" + name + "[" + counterName + "], (" + type + "*) &rawPtr[" + offset + "], " + size + ");\n";
+//      }
+        soaBuffersInit += name + "[" + counterName + "] = ((" + type + "*)&rawPtr[" + offset + "])[0];\n";
     }
     soaBuffersInit += "++" + counterName + ";\n";
     soaBuffersInit += "}\n";
@@ -928,7 +1138,7 @@ struct SoaHandler : public RecursiveASTVisitor<SoaHandler> {
         if (!Stats.fields.count(F)) continue;
         auto usage = Stats.fields[F];
         if (!(usage & UsageStats::UsageKind::Read)) continue;
-        bytesToCopy += C.getTypeSize(F->getType()) / 8;
+        bytesToCopy += GetTypeSize(F->getType(), C, S) / 8;
       }
       prologue += "omp_target_memcpy(" + getUniqueName("__soa_buf_dev", S) + ", " + getUniqueName("__soa_buf", S) + ", " + std::to_string(bytesToCopy) + " * " + sizeExprStr + ", 0, 0, omp_get_default_device(), omp_get_initial_device());\n";
       // on Grace Hopper I get strange errors that thread-local is not supported for target
@@ -1081,10 +1291,10 @@ struct SoaHandler : public RecursiveASTVisitor<SoaHandler> {
         if (!Stats.fields.count(F)) continue;
         auto usage = Stats.fields[F];
         if (usage == UsageStats::UsageKind::Read) {
-          offset += C.getTypeSize(F->getType()) / 8;
+          offset += GetTypeSize(F->getType(), C, S) / 8;
         }
         if (usage & UsageStats::UsageKind::Write) {
-          bytesToCopy += C.getTypeSize(F->getType()) / 8;
+          bytesToCopy += GetTypeSize(F->getType(), C, S) / 8;
         }
       }
       if (bytesToCopy == 0) {
@@ -1125,23 +1335,23 @@ struct SoaHandler : public RecursiveASTVisitor<SoaHandler> {
       }
 
       auto name = getUniqueName(F->getNameAsString(), S);
-      auto sizeBytes = D->getASTContext().getTypeSize(F->getType()) / 8;
+      auto sizeBytes = GetTypeSize(F->getType(), D->getASTContext(), S) / 8;
       auto size = std::to_string(sizeBytes);
       auto offsetBytes = Layout.getFieldOffset(idx) / 8;
       auto offset = std::to_string(offsetBytes);
-      auto type = TypeToString(F->getType());
+      auto type = TypeToString(F->getType(), D->getASTContext(), S);
 
-      if (sizeBytes > 8 && sizeBytes % 8 == 0) {
-        // somehow copying more than 8 bytes this way can break vectorisation. go figure.
-        // try to split transfers into multiple 8 byte transfers.
-        int chunks = sizeBytes / 8;
-        for (int chunkId = 0; chunkId < sizeBytes / 8; chunkId++) {
-          soaBuffersWriteback += "std::memcpy((unsigned long*) &rawPtr[" + std::to_string(offsetBytes + chunkId * 8) + "], (unsigned long*) &" + name + "[i] + " + std::to_string(chunkId) + ", 8);\n";
-        }
-      } else {
-        soaBuffersWriteback += "std::memcpy((" + type + "*) &rawPtr[" + offset + "], &" + name + "[i], " + size + ");\n";
-      }
-
+//      if (sizeBytes > 8 && sizeBytes % 8 == 0) {
+//        // somehow copying more than 8 bytes this way can break vectorisation. go figure.
+//        // try to split transfers into multiple 8 byte transfers.
+//        int chunks = sizeBytes / 8;
+//        for (int chunkId = 0; chunkId < sizeBytes / 8; chunkId++) {
+//          soaBuffersWriteback += "std::memcpy((unsigned long*) &rawPtr[" + std::to_string(offsetBytes + chunkId * 8) + "], (unsigned long*) &" + name + "[i] + " + std::to_string(chunkId) + ", 8);\n";
+//        }
+//      } else {
+//        soaBuffersWriteback += "std::memcpy((" + type + "*) &rawPtr[" + offset + "], &" + name + "[i], " + size + ");\n";
+//      }
+        soaBuffersWriteback += "((" + type + "*)&rawPtr[" + offset + "])[0] = " + name + "[i];\n";
     }
     soaBuffersWriteback += "}\n";
     return soaBuffersWriteback;
@@ -1180,22 +1390,23 @@ struct SoaHandler : public RecursiveASTVisitor<SoaHandler> {
       }
 
       auto name = getUniqueName(F->getNameAsString(), S);
-      auto sizeBytes = target->getASTContext().getTypeSize(F->getType()) / 8;
+      auto sizeBytes = GetTypeSize(F->getType(), target->getASTContext(), S) / 8;
       auto size = std::to_string(sizeBytes);
       auto offsetBytes = Layout.getFieldOffset(idx) / 8;
       auto offset = std::to_string(offsetBytes);
-      auto type = TypeToString(F->getType());
+      auto type = TypeToString(F->getType(), target->getASTContext(), S);
 
-      if (sizeBytes > 8 && sizeBytes % 8 == 0) {
-        // somehow copying more than 8 bytes this way can break vectorisation. go figure.
-        // try to split transfers into multiple 8 byte transfers.
-        int chunks = sizeBytes / 8;
-        for (int chunkId = 0; chunkId < sizeBytes / 8; chunkId++) {
-          soaBuffersWriteback += "std::memcpy((unsigned long*) &rawPtr[" + std::to_string(offsetBytes + chunkId * 8) + "], (unsigned long*) &" + name + "[" + counterName + "] + " + std::to_string(chunkId) + ", 8);\n";
-        }
-      } else {
-        soaBuffersWriteback += "std::memcpy((" + type + "*) &rawPtr[" + offset + "], &" + name + "[" + counterName + "], " + size + ");\n";
-      }
+//      if (sizeBytes > 8 && sizeBytes % 8 == 0) {
+//        // somehow copying more than 8 bytes this way can break vectorisation. go figure.
+//        // try to split transfers into multiple 8 byte transfers.
+//        int chunks = sizeBytes / 8;
+//        for (int chunkId = 0; chunkId < sizeBytes / 8; chunkId++) {
+//          soaBuffersWriteback += "std::memcpy((unsigned long*) &rawPtr[" + std::to_string(offsetBytes + chunkId * 8) + "], (unsigned long*) &" + name + "[" + counterName + "] + " + std::to_string(chunkId) + ", 8);\n";
+//        }
+//      } else {
+//        soaBuffersWriteback += "std::memcpy((" + type + "*) &rawPtr[" + offset + "], &" + name + "[" + counterName + "], " + size + ");\n";
+//      }
+        soaBuffersWriteback += "((" + type + "*)&rawPtr[" + offset + "])[" + offset + "] = " + name + "[" + counterName + "];\n";
     }
     soaBuffersWriteback += "++" + counterName + ";\n";
     soaBuffersWriteback += "}\n";
@@ -1399,6 +1610,11 @@ struct SoaConversionASTConsumer : public ASTConsumer, public RecursiveASTVisitor
   CompilerInstance &CI;
   Rewriter *R;
 
+    void addTemplates() {
+        auto tuBeginLoc = R->getSourceMgr().getLocForStartOfFile(R->getSourceMgr().getMainFileID());
+        R->InsertText(tuBeginLoc, SOA_TEMPLATES);
+    }
+
 public:
   SoaConversionASTConsumer(CompilerInstance &CI) : CI(CI), R(&CI.getSourceManager().getRewriter()) {}
 
@@ -1471,7 +1687,7 @@ public:
       for (auto *Param : FD->parameters()) {
         if (Param->getType()->isFunctionType()) continue;
         auto typeSourceRange = GetFullTypeSourceRange(Param->getTypeSourceInfo()->getTypeLoc());
-        auto typeStr = TypeToString(Param->getType());
+        auto typeStr = TypeToString(Param->getType(), D->getASTContext());
         R->ReplaceText(typeSourceRange, typeStr);
       }
 
@@ -1524,7 +1740,7 @@ public:
           auto *Param = prevFD->getParamDecl(paramIdx);
           if (Param->getType()->isFunctionType()) continue;
           auto typeSourceRange = GetFullTypeSourceRange(Param->getTypeSourceInfo()->getTypeLoc());
-          auto typeStr = TypeToString(FD->getParamDecl(paramIdx)->getType());
+          auto typeStr = TypeToString(FD->getParamDecl(paramIdx)->getType(), D->getASTContext());
           R->ReplaceText(typeSourceRange, typeStr);
         }
 
@@ -1543,6 +1759,8 @@ public:
   }
 
   void HandleTranslationUnit(ASTContext &Context) override {
+    if (HasAnyTruncateMantissaAttr(Context)) this->addTemplates();
+
     TranslationUnitDecl *D = Context.getTranslationUnitDecl();
     TraverseDecl(D);
   }
